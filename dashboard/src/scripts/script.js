@@ -2,24 +2,38 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 // ── 1. Configurações de Conexão ──────────────────────────────────────────────
-// Altere o IP abaixo para o valor exato de BROKER_IP contido no seu config.py
-const BROKER = "ws://10.132.112.4:8000";
-// Deve ser idêntico ao TOPIC_PUB do seu config.py
+const BROKER = "ws://10.132.112.4:9001";
 const TOPICO = "senai/grupo2/prevencao-acidentes";
-// ClientID gerado dinamicamente para evitar conflitos de sessão
 const CLIENT_ID = "dashboard_" + Math.random().toString(16).slice(2, 8);
 
 // ── 2. Elementos do HTML / Mapeamento do Layout ──────────────────────────────
+// AJUSTADO: usando querySelector com classes/estrutura, já que o HTML atual
+// não tem todos os IDs que o script original esperava.
 const statusTexto = document.getElementById("statusRede");
-const painelStatusGeral = document.getElementById("painelStatusGeral");
+
+// "Aguardando Conexão IoT..." -> <h2 class="hero-title">
+const painelStatusGeral = document.querySelector(".hero-title");
+
 const picoStatusText = document.getElementById("picoStatusText");
-const picoDistanciaTexto = document.getElementById("picoDistanciaTexto"); // Onde a velocidade será impressa
+
+// <p class="ultrason-value">---</p>
+const picoDistanciaTexto = document.querySelector(".ultrason-value");
+
 const logContainer = document.getElementById("logContainer");
 
 // Elementos de Controle Visual do Card (CSS Dinâmico)
-const picoCard = document.getElementById("picoCard");
-const picoCardLabel = document.getElementById("picoCardLabel");
-const picoIcon = document.getElementById("picoIcon");
+// <article class="glass-panel sensor-card border-yellow"> -> o único .sensor-card do layout
+const picoCard = document.querySelector(".sensor-card");
+
+// label dentro do card do sensor (o primeiro .card-tag-label que está dentro do .sensor-card)
+const picoCardLabel = picoCard
+  ? picoCard.querySelector(".card-tag-label")
+  : null;
+
+// ícone dentro do header do card do sensor
+const picoIcon = picoCard
+  ? picoCard.querySelector(".sensor-card-header .material-symbols-outlined")
+  : null;
 
 // Variável global de estado para agrupar as duas transmissões consecutivas do Pico
 let ultimoTipoDetectado = "";
@@ -43,11 +57,10 @@ function atualizarStatus(conectado) {
 function adicionarLogDoPico(tipo, velocidade, corHora) {
   const hora = new Date().toLocaleTimeString("pt-BR");
 
-  // Remove o aviso inicial estático assim que a primeira telemetria real chega
-  const placeholder = logContainer.querySelector(".placeholder-entry");
+  // AJUSTADO: classe do placeholder no HTML atual é "animation-placeholder"
+  const placeholder = logContainer.querySelector(".animation-placeholder");
   if (placeholder) placeholder.remove();
 
-  // Monta a estrutura HTML exigida pelo seu CSS
   const novoLog = document.createElement("div");
   novoLog.className = "log-entry";
   novoLog.innerHTML = `
@@ -56,65 +69,67 @@ function adicionarLogDoPico(tipo, velocidade, corHora) {
         <p class="log-sub">Módulo: Pico 2W • Radar: ${velocidade}</p>
     `;
 
-  // Injeta o log sempre no topo do contêiner lateral
   logContainer.insertBefore(novoLog, logContainer.firstChild);
 
-  // Sistema de trava (FIFO) com limite de 4 itens para preservar a integridade do layout
   if (logContainer.children.length > 4) {
     logContainer.removeChild(logContainer.lastChild);
   }
 }
 
 // ── 4. Tratamento de Dados (Casamento estrito com as strings do Python) ──────
+// AJUSTADO: o Pico envia TIPO e VEL em DUAS mensagens MQTT separadas
+// (confirmado pelo log [MQTT RAW]: cada payload só tem um dos dois campos).
+// Por isso guardamos o tipo recebido e só renderizamos quando a VEL chegar.
 function exibirMensagem(topico, mensagem) {
   const payload = mensagem.trim();
 
-  // PASSO A: O main.py disparou a mensagem de TIPO (Ex: "TIPO: ANIMAL SILVESTRE.")
-  if (payload.startsWith("TIPO:")) {
-    // Remove a etiqueta "TIPO:", elimina o ponto final "." e limpa espaços vazios
-    ultimoTipoDetectado = payload.replace("TIPO:", "").replace(".", "").trim();
-    return; // Sai da função e retém o valor na memória até que a velocidade chegue
+  // Mensagem 1: contém apenas o TIPO
+  if (payload.includes("TIPO:")) {
+    ultimoTipoDetectado = payload
+      .replace("[PUB]", "")
+      .replace("TIPO:", "")
+      .replace(".", "")
+      .trim();
+    return; // espera a próxima mensagem (VEL) antes de atualizar a tela
   }
 
-  // PASSO B: O main.py disparou a mensagem de VELOCIDADE (Ex: "VEL: 0.025 cm/ms")
-  if (payload.startsWith("VEL:") && ultimoTipoDetectado !== "") {
+  // Mensagem 2: contém apenas a VEL — aqui finalmente atualizamos a interface
+  if (payload.includes("VEL:")) {
     const velocidadeTexto = payload.replace("VEL:", "").trim();
 
-    // INTERRUPÇÃO CRÍTICA: Se o Python classificou como ANIMAL SILVESTRE
-    if (ultimoTipoDetectado === "ANIMAL SILVESTRE") {
+    // Se por algum motivo a VEL chegou sem um TIPO antes, não quebra a tela
+    const tipo = ultimoTipoDetectado || "DESCONHECIDO";
+
+    if (tipo === "ANIMAL SILVESTRE") {
       if (picoStatusText) picoStatusText.textContent = "ANIMAL NA PISTA";
       if (picoDistanciaTexto) {
         picoDistanciaTexto.textContent = velocidadeTexto;
         picoDistanciaTexto.style.color = "var(--accent-yellow)";
       }
 
-      // Transiciona o card para a estilização de perigo amarela do seu CSS
       if (picoCard)
         picoCard.className = "glass-panel sensor-card border-yellow";
       if (picoCardLabel) picoCardLabel.className = "card-tag-label text-yellow";
       if (picoIcon)
         picoIcon.className = "material-symbols-outlined text-yellow";
 
-      adicionarLogDoPico(ultimoTipoDetectado, velocidadeTexto, "text-yellow");
+      adicionarLogDoPico(tipo, velocidadeTexto, "text-yellow");
     } else {
-      // FLUXO NORMAL: Se for VEICULO ou OBJETO COMUM/RUIDO
-      if (picoStatusText) picoStatusText.textContent = ultimoTipoDetectado;
+      if (picoStatusText) picoStatusText.textContent = tipo;
       if (picoDistanciaTexto) {
         picoDistanciaTexto.textContent = velocidadeTexto;
         picoDistanciaTexto.style.color = "var(--primary-fixed-dim)";
       }
 
-      // Mantém ou retorna o card para os tons estáveis de azul ciano
       if (picoCard)
         picoCard.className = "glass-panel sensor-card border-primary";
       if (picoCardLabel) picoCardLabel.className = "card-tag-label text-muted";
       if (picoIcon)
         picoIcon.className = "material-symbols-outlined text-primary";
 
-      adicionarLogDoPico(ultimoTipoDetectado, velocidadeTexto, "text-primary");
+      adicionarLogDoPico(tipo, velocidadeTexto, "text-primary");
     }
 
-    // Zera a memória temporária deixando o script pronto para o próximo loop do hardware
     ultimoTipoDetectado = "";
   }
 }
@@ -126,7 +141,6 @@ const cliente = mqtt.connect(BROKER, {
   clean: true,
 });
 
-// Listener: Sucesso na conexão com a máquina servidora
 cliente.on("connect", () => {
   atualizarStatus(true);
   console.log("Conectado com sucesso ao ecossistema MQTT.");
@@ -138,19 +152,16 @@ cliente.on("connect", () => {
   });
 });
 
-// Listener: Receptor ativo do fluxo de mensagens (O porteiro de rede)
 cliente.on("message", (topico, payload) => {
   const mensagem = payload.toString();
   exibirMensagem(topico, mensagem);
 });
 
-// Listener: Tratamento de falhas de rede ou timeout
 cliente.on("error", (err) => {
   atualizarStatus(false);
   console.error(`[FALHA MQTT]: ${err.message}`);
 });
 
-// Listener: Encerramento abrupto ou manual da conexão
 cliente.on("close", () => {
   atualizarStatus(false);
 });
